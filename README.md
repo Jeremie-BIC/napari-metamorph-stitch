@@ -47,15 +47,18 @@ pip install git+https://github.com/Jeremie-BIC/napari-metamorph-stitch.git
 The panel shows the current step, a progress bar and a log; errors are reported
 there and in a napari notification.
 
+The defaults suit MetaMorph Scan Slide data, so the expert settings below are in a
+collapsed **Advanced settings** section:
+
 | Option | Purpose |
 |---|---|
 | Stage orientation | stage → image axis mapping (Auto = detected from the overlaps) |
 | Refine with overlap registration | correct stage positions by registering the overlaps |
-| Registration channel | channel used for registration (the most structured one works best) |
+| Registration channel | channel used for registration (488 nm by default when present) |
 | Z step for registration MIP | use one plane out of N for the registration projection (faster) |
 | Max correction (px) | largest correction allowed relative to the stage positions |
 | Blending | how overlaps are fused (see below) |
-| Output | see below |
+| Output | see below (always visible) |
 
 **Output**
 
