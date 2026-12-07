@@ -39,6 +39,7 @@ ORIENT_CHOICES = {
     "Y flipped": (1, -1, False),
     "X and Y flipped": (-1, -1, False),
 }
+DEFAULT_REG_WAVELENGTH = "488"
 OUT_RAM = "3D stack in RAM (fast scrolling)"
 OUT_LAZY = "3D stack, lazy (low memory)"
 OUT_MIP = "2D max projection"
@@ -190,7 +191,10 @@ class StitchWidget(Container):
         a = self.acq
         self.placement = None
         self.export_btn.enabled = False
-        self.reg_channel.choices = [f"w{i} - {n}" for i, n in enumerate(a.wavelengths, 1)]
+        choices = [f"w{i} - {n}" for i, n in enumerate(a.wavelengths, 1)]
+        self.reg_channel.choices = choices
+        # default registration channel: 488 nm if present, else the first one
+        self.reg_channel.value = next((c for c in choices if DEFAULT_REG_WAVELENGTH in c), choices[0])
         self.info.value = (
             f"{len(a.stage_indices)} tiles {a.tile_shape[1]}x{a.tile_shape[0]} px, "
             f"{len(a.wavelengths)} channels, {a.n_planes} Z planes ({a.z_step:g} um), "
