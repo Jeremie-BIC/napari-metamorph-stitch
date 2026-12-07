@@ -31,7 +31,22 @@ If napari fails to start from the shortcut, see `napari_launch.log`.
 > If PowerShell refuses to run the script:
 > `powershell -ExecutionPolicy Bypass -File .\install.ps1`
 
-### Option 2 – into an existing Python / environment
+### Option 2 – portable folder, nothing to install
+
+On a PC where option 1 is installed, build a self-contained folder (Python, napari,
+Qt and the plugin, ~1 GB):
+
+```powershell
+.\build_portable.ps1                      # -> ..\napari-metamorph-portable
+.\build_portable.ps1 -Dest E:\napari-portable
+```
+
+Copy that folder anywhere (other PC, other Windows session, USB drive, network
+share) and double-click **`napari MetaMorph.bat`**: no Python, no admin rights, no
+internet needed (Windows 10/11 64-bit). `create_desktop_shortcut.bat` adds a desktop
+shortcut for the current user. Rebuild the folder to update the plugin.
+
+### Option 3 – into an existing Python / environment
 
 ```powershell
 pip install git+https://github.com/Jeremie-BIC/napari-metamorph-stitch.git
