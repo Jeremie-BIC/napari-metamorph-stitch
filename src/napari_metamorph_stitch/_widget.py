@@ -127,7 +127,7 @@ class StitchWidget(Container):
         self.log.min_height = 160
 
         self.extend([
-            self.file, self.info, self.output, self.run_btn,
+            self.file, self.info, self.run_btn,
             self.export_btn, self.status, self.progress, self.log,
         ])
         # Expert settings: defaults are fine for MetaMorph Scan Slide data,
@@ -136,7 +136,7 @@ class StitchWidget(Container):
 
         self.advanced = Container(
             widgets=[self.stage_orient, self.register, self.reg_channel,
-                     self.z_stride, self.max_shift, self.blend],
+                     self.z_stride, self.max_shift, self.blend, self.output],
             labels=True,
         )
         self.advanced.margins = (0, 0, 0, 0)
@@ -144,7 +144,7 @@ class StitchWidget(Container):
         self._adv_box.addWidget(self.advanced.native)
         self._adv_box.collapse(animate=False)
         layout = self.native.layout()
-        layout.insertWidget(layout.indexOf(self.output.native.parentWidget()) + 1, self._adv_box)
+        layout.insertWidget(layout.indexOf(self.info.native.parentWidget()) + 1, self._adv_box)
         self.file.changed.connect(self._on_file)
         self.run_btn.clicked.connect(self.run)
         self.export_btn.clicked.connect(self._export)

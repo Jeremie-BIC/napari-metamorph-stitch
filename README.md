@@ -58,7 +58,7 @@ collapsed **Advanced settings** section:
 | Z step for registration MIP | use one plane out of N for the registration projection (faster) |
 | Max correction (px) | largest correction allowed relative to the stage positions |
 | Blending | how overlaps are fused (see below) |
-| Output | see below (always visible) |
+| Output | see below |
 
 **Output**
 
