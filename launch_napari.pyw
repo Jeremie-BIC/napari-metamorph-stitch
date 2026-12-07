@@ -7,7 +7,22 @@ redirected to napari_launch.log next to this file.
 import sys
 from pathlib import Path
 
-log = open(Path(__file__).with_name("napari_launch.log"), "w", encoding="utf-8", buffering=1)
+import os
+
+
+def _open_log():
+    # next to this file, or in the user's profile if the folder is read-only
+    # (e.g. portable folder on a protected drive or share)
+    for folder in (Path(__file__).parent, Path(os.environ.get("LOCALAPPDATA", Path.home())) / "napari-metamorph"):
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            return open(folder / "napari_launch.log", "w", encoding="utf-8", buffering=1)
+        except OSError:
+            continue
+    return open(os.devnull, "w")
+
+
+log = _open_log()
 if sys.stdout is None:
     sys.stdout = log
 if sys.stderr is None:
