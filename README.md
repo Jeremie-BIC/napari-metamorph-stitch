@@ -1,14 +1,14 @@
 # napari-metamorph-stitch
 
-Plugin [napari](https://napari.org) pour assembler (stitcher) des acquisitions
-MetaMorph multi-positions (« Scan Slide », fichiers `.scan` / `.nd` + TIF MetaSeries),
-y compris les piles Z multicanaux.
+A [napari](https://napari.org) plugin to stitch MetaMorph multi-position acquisitions
+("Scan Slide", `.scan` / `.nd` files + MetaSeries TIFFs), including multichannel
+Z-stacks.
 
 ## Installation
 
-### Option 1 – environnement isolé reproductible (recommandé)
+### Option 1 – isolated, reproducible environment (recommended)
 
-Prérequis : Python ≥ 3.10 (testé avec 3.14) et git.
+Requirements: Python ≥ 3.10 (tested with 3.14) and git.
 
 ```powershell
 git clone https://github.com/Jeremie-BIC/napari-metamorph-stitch.git
@@ -16,56 +16,60 @@ cd napari-metamorph-stitch
 .\install.ps1
 ```
 
-`install.ps1` :
-- choisit un Python ≥ 3.10 classique (refuse les versions « free-threaded » 3.13t/3.14t,
-  incompatibles avec Qt) — ou `-Python C:\chemin\python.exe` pour l'imposer ;
-- crée un environnement `.venv` dans le dossier et y installe les versions testées
-  (`requirements.lock.txt`), ou les dernières avec `-Latest` ;
-- crée un raccourci **napari MetaMorph** sur le Bureau (`-NoShortcut` pour l'éviter ;
-  `.\create_shortcut.ps1` pour le recréer).
+`install.ps1`:
+- picks a regular Python ≥ 3.10 (free-threaded builds such as 3.13t/3.14t are
+  skipped, as they are not supported by Qt), or use `-Python C:\path\to\python.exe`
+  to force one;
+- creates a `.venv` environment inside the folder and installs the tested versions
+  (`requirements.lock.txt`), or the latest ones with `-Latest`;
+- creates a **napari MetaMorph** shortcut on the desktop (`-NoShortcut` to skip it;
+  `.\create_shortcut.ps1` to recreate it).
 
-Lancer ensuite napari : raccourci du Bureau, ou double-clic sur `lancer_napari.bat`.
-En cas de problème au démarrage via le raccourci, voir `napari_launch.log`.
+Then start napari from the desktop shortcut, or double-click `lancer_napari.bat`.
+If napari fails to start from the shortcut, see `napari_launch.log`.
 
-> Si PowerShell refuse d'exécuter le script :
+> If PowerShell refuses to run the script:
 > `powershell -ExecutionPolicy Bypass -File .\install.ps1`
 
-### Option 2 – dans un Python / environnement existant
+### Option 2 – into an existing Python / environment
 
 ```powershell
 pip install git+https://github.com/Jeremie-BIC/napari-metamorph-stitch.git
 ```
 
-## Utilisation
+## Usage
 
-- napari → menu **Plugins → MetaMorph Stitcher** : choisir le `.scan`/`.nd`,
-  cliquer **Assembler**, puis éventuellement **Exporter en OME-TIFF…**
-- Ou glisser-déposer le `.scan`/`.nd` dans napari (paramètres par défaut).
+- In napari: **Plugins → MetaMorph Stitcher**, select the `.scan`/`.nd` file, click
+  **Assembler** (stitch), then optionally **Exporter en OME-TIFF…** (export).
+- Or drag and drop the `.scan`/`.nd` file onto napari (default settings).
 
-Options du panneau :
+Panel options (the interface is in French):
 
-| Option | Rôle |
+| Option | Purpose |
 |---|---|
-| Orientation platine | correspondance axes platine → image (Auto = détection sur les recouvrements) |
-| Recaler sur les recouvrements | affine les positions de platine par corrélation d'images |
-| Canal de recalage | canal utilisé pour le recalage (le plus structuré est le meilleur) |
-| Pas en Z pour la MIP | n'utilise qu'un plan sur N pour la projection de recalage (plus rapide) |
-| Fusion | `linear` (fondu), `average`, `max`, `overwrite` |
-| Résultat | pile 3D paresseuse (calculée plan par plan) ou MIP 2D |
+| Orientation platine | stage → image axis mapping (Auto = detected from the overlaps) |
+| Recaler sur les recouvrements | refine stage positions by image registration of the overlaps |
+| Canal de recalage | channel used for registration (the most structured one works best) |
+| Pas en Z pour la MIP | use only one plane out of N for the registration projection (faster) |
+| Fusion | blending: `linear` (feathering), `average`, `max`, `overwrite` |
+| Résultat | output: lazy 3D stack (computed plane by plane) or 2D MIP |
 
-## Principe
+## How it works
 
-1. Positions de platine lues dans chaque TIF (`stage-position-x/y`, µm) et converties
-   en pixels (`spatial-calibration-x`). Avec MetaMorph + platine Leica, l'axe X est inversé.
-2. Recalage des paires de tuiles voisines (corrélation de phase + NCC) sur la MIP du
-   canal choisi ; les liens peu fiables (NCC < 0,3) sont rejetés.
-3. Correction platine → caméra (petite rotation / échelle) apprise sur les bons liens,
-   puis optimisation globale par moindres carrés. Les tuiles vides restent bien placées.
-4. Fusion avec pondération linéaire, plan par plan, à la demande (dask).
-5. Export OME-TIFF (BigTIFF, CZYX) avec la calibration en µm.
+1. Stage positions are read from each TIFF (`stage-position-x/y`, µm) and converted
+   to pixels (`spatial-calibration-x`). With MetaMorph + a Leica stage, the X axis is
+   inverted.
+2. Neighbouring tile pairs are registered (phase correlation + NCC) on the maximum
+   intensity projection of the chosen channel; unreliable links (NCC < 0.3) are
+   rejected.
+3. The stage → camera correction (small rotation / scale) is learned from the good
+   links, followed by a global least-squares optimisation. Empty tiles are still
+   placed correctly.
+4. Tiles are fused with linear blending, plane by plane, on demand (dask).
+5. Export to OME-TIFF (BigTIFF, CZYX) with the calibration in µm.
 
-La position « Overview » (calibration différente) est ignorée automatiquement.
+The "Overview" position (different calibration) is ignored automatically.
 
-## Licence
+## License
 
 BSD-3-Clause
