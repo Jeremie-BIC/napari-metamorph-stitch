@@ -69,7 +69,7 @@ collapsed **Advanced settings** section:
 
 | Option | Purpose |
 |---|---|
-| Stage orientation | stage → image axis mapping (Auto = detected from the overlaps) |
+| Stage orientation | stage → image axis mapping. Auto (default) reads it from the MetaMorph `RowN_ColM` tile labels, and falls back to detecting it from the overlaps |
 | Refine with overlap registration | correct stage positions by registering the overlaps |
 | Registration channel | channel used for registration (488 nm by default when present) |
 | Z step for registration MIP | use one plane out of N for the registration projection (faster) |

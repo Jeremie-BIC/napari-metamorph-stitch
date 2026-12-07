@@ -177,6 +177,47 @@ def tile_projections(
     return projs
 
 
+def orientation_from_labels(acq: Acquisition):
+    """Stage -> image orientation from MetaMorph Scan Slide labels.
+
+    Scan Slide names positions ``Row<r>_Col<c>``; in the image, columns go
+    left to right and rows top to bottom. The stage displacement between
+    neighbouring rows/columns therefore gives the axis signs and whether stage
+    X/Y are swapped, whatever the stage or camera orientation. Returns None if
+    the labels are missing or inconsistent.
+    """
+    import re
+
+    grid = {}
+    for s in acq.stage_indices:
+        t = acq.tiles[1][s]
+        m = re.fullmatch(r"\s*Row\s*(\d+)\s*_\s*Col\s*(\d+)\s*", str(t.label), re.IGNORECASE)
+        if not m:
+            return None
+        grid[(int(m.group(1)), int(m.group(2)))] = (t.stage_x, t.stage_y)
+    col_steps = [np.subtract(grid[(r, c + 1)], grid[(r, c)]) for (r, c) in grid if (r, c + 1) in grid]
+    row_steps = [np.subtract(grid[(r + 1, c)], grid[(r, c)]) for (r, c) in grid if (r + 1, c) in grid]
+    if not col_steps and not row_steps:
+        return None
+    col = np.median(col_steps, 0) if col_steps else None  # stage move = +1 column (image +x)
+    row = np.median(row_steps, 0) if row_steps else None  # stage move = +1 row (image +y)
+    ref = col if col is not None else row
+    swap = bool(abs(ref[1]) > abs(ref[0])) if col is not None else bool(abs(ref[0]) > abs(ref[1]))
+    if not swap:  # image x <- stage X, image y <- stage Y
+        sx = (1 if col[0] > 0 else -1) if col is not None else None
+        sy = (1 if row[1] > 0 else -1) if row is not None else None
+    else:  # image x <- stage Y, image y <- stage X
+        sy = (1 if col[1] > 0 else -1) if col is not None else None  # sign applied to stage Y
+        sx = (1 if row[0] > 0 else -1) if row is not None else None  # sign applied to stage X
+    if sx is None or sy is None:  # single row or column: one axis undetermined
+        return None
+    if col is not None and row is not None:  # sanity: the two steps must be roughly orthogonal
+        cosang = abs(np.dot(col, row)) / (np.linalg.norm(col) * np.linalg.norm(row) + 1e-9)
+        if cosang > 0.3:
+            return None
+    return (sx, sy, swap)
+
+
 def detect_orientation(acq: Acquisition, projs: list[np.ndarray], max_shift=60):
     """Try the 8 axis flips/swaps and keep the one giving the best overlaps."""
     scores = []
@@ -242,12 +283,17 @@ def compute_placement(
 ) -> Placement:
     reader = reader or PlaneReader()
     projs = None
-    if register or auto_orientation:
+    from_labels = orientation_from_labels(acq) if auto_orientation else None
+    if from_labels is not None:
+        orientation = from_labels
+        log("Orientation from MetaMorph Row/Col labels (sign_x, sign_y, swap) = %s" % (orientation,))
+    if register or (auto_orientation and from_labels is None):
         log("Computing max projections for registration…")
         projs = tile_projections(acq, reg_channel, reader, z_stride, progress)
-    if auto_orientation:
+    if auto_orientation and from_labels is None:
         orientation, scores = detect_orientation(acq, projs, max_shift)
-        log("Detected orientation (sign_x, sign_y, swap) = %s  [score %.3f]" % (orientation, scores[0][0]))
+        log("Orientation detected from the images (sign_x, sign_y, swap) = %s  [score %.3f]"
+            % (orientation, scores[0][0]))
 
     pos = stage_to_pixels(acq, orientation)
     all_links = []

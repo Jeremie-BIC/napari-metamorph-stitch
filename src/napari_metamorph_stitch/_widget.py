@@ -34,8 +34,8 @@ from .stitching import (
 )
 
 ORIENT_CHOICES = {
-    "Auto (detect)": None,
-    "X flipped (MetaMorph + Leica default)": (-1, 1, False),
+    "Auto (MetaMorph labels, else images)": None,
+    "X flipped": (-1, 1, False),
     "No flip": (1, 1, False),
     "Y flipped": (1, -1, False),
     "X and Y flipped": (-1, -1, False),
@@ -113,7 +113,7 @@ class StitchWidget(Container):
         self.info = Label(label="Acquisition", value="-")
         self.stage_orient = ComboBox(
             label="Stage orientation", choices=list(ORIENT_CHOICES),
-            value="X flipped (MetaMorph + Leica default)",
+            value="Auto (MetaMorph labels, else images)",
         )
         self.register = CheckBox(label="Refine with overlap registration", value=True)
         self.reg_channel = ComboBox(label="Registration channel", choices=[])
