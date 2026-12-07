@@ -9,3 +9,4 @@ scipy==1.18.1
 scikit-image==0.26.0
 tifffile==2026.9.20
 dask==2026.8.0
+h5py==3.16.0

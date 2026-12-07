@@ -122,7 +122,7 @@ class StitchWidget(Container):
         self.flatfield = CheckBox(label="Correct uneven illumination (flat-field)", value=True)
         self.output = ComboBox(label="Output", choices=[OUT_RAM, OUT_LAZY, OUT_MIP], value=OUT_RAM)
         self.run_btn = PushButton(text="Stitch")
-        self.export_btn = PushButton(text="Export OME-TIFF...", enabled=False)
+        self.export_btn = PushButton(text="Export (Imaris .ims / OME-TIFF)...", enabled=False)
         self.status = Label(label="Status", value="Choose a .nd / .scan file")
         self.progress = ProgressBar(label="Progress", value=0, min=0, max=100)
         self.log = TextEdit(label="Log", value="")
@@ -345,15 +345,28 @@ class StitchWidget(Container):
 
         if self.placement is None or self._busy:
             return
-        default = str(self.acq.nd_path.with_name(self.acq.nd_path.stem + "_stitched.ome.tif"))
-        path, _ = QFileDialog.getSaveFileName(None, "Export mosaic", default, "OME-TIFF (*.ome.tif)")
+        default = str(self.acq.nd_path.with_name(self.acq.nd_path.stem + "_stitched.ims"))
+        filters = "Imaris (*.ims);;OME-TIFF (*.ome.tif)"
+        path, chosen = QFileDialog.getSaveFileName(None, "Export mosaic", default, filters)
         if not path:
             return
+        is_ims = path.lower().endswith(".ims") or (
+            chosen.startswith("Imaris") and not path.lower().endswith((".tif", ".tiff")))
+        if is_ims and not path.lower().endswith(".ims"):
+            path += ".ims"
+        if not is_ims and not path.lower().endswith((".tif", ".tiff")):
+            path += ".ome.tif"
         acq, pl, mode, reader, flat = self.acq, self.placement, self.blend.value, self.reader, self.flat
+        fmt = "Imaris" if is_ims else "OME-TIFF"
 
         def job(report):
-            export_ome_tiff(path, acq, pl, reader, mode, flat=flat,
-                            progress=lambda k, n: report(f"Exporting plane {k}/{n}...", k, n))
+            prog = lambda k, n: report(f"Exporting {fmt}: plane {k}/{n}...", k, n)  # noqa: E731
+            if is_ims:
+                from .ims_writer import export_ims
+
+                export_ims(path, acq, pl, reader, mode, flat=flat, progress=prog)
+            else:
+                export_ome_tiff(path, acq, pl, reader, mode, flat=flat, progress=prog)
             return path
 
         def done(p):

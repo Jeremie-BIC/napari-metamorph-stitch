@@ -40,7 +40,7 @@ pip install git+https://github.com/Jeremie-BIC/napari-metamorph-stitch.git
 ## Usage
 
 - In napari: **Plugins → MetaMorph Stitcher**, select the `.scan`/`.nd` file, click
-  **Stitch**, then optionally **Export OME-TIFF...**
+  **Stitch**, then optionally **Export (Imaris .ims / OME-TIFF)...**
 - Or drag and drop the `.scan`/`.nd` file onto napari: it opens the same panel with
   the file selected and stitches it with the panel's current settings.
 
@@ -108,7 +108,12 @@ compare with the correction switched off.
    are read through memory mapping (uncompressed MetaMorph TIFFs), so planes are
    fused in parallel.
 5. Optional flat-field correction of each tile before fusion (see above).
-6. Export to OME-TIFF (BigTIFF, CZYX) with the calibration in µm.
+6. Export, with the calibration in µm, to:
+   - **Imaris `.ims`** (HDF5, Imaris 5.5 format): multi-resolution pyramid, histograms,
+     channel names/colours/contrast and thumbnail, gzip-compressed in parallel. Opens
+     directly in Imaris (checked with Imaris 11: voxels read back identical).
+     Full test stack (3 × 143 × 3367²): ~1.5 min, 3.7 GB.
+   - **OME-TIFF** (BigTIFF, CZYX), readable by Fiji, QuPath, napari...
 
 The "Overview" position (different calibration) is ignored automatically.
 

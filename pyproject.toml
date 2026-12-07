@@ -7,7 +7,7 @@ name = "napari-metamorph-stitch"
 version = "0.1.0"
 description = "Stitch MetaMorph multi-position / Scan Slide acquisitions in napari"
 requires-python = ">=3.10"
-dependencies = ["napari", "magicgui", "numpy", "tifffile", "scikit-image", "dask"]
+dependencies = ["napari", "magicgui", "numpy", "tifffile", "scikit-image", "dask", "h5py"]
 license = "BSD-3-Clause"
 classifiers = ["Framework :: napari"]
 
