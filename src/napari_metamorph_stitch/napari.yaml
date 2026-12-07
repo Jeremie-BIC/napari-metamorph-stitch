@@ -1,0 +1,17 @@
+name: napari-metamorph-stitch
+display_name: MetaMorph Stitcher
+contributions:
+  commands:
+    - id: napari-metamorph-stitch.widget
+      python_name: napari_metamorph_stitch._widget:StitchWidget
+      title: MetaMorph Stitcher
+    - id: napari-metamorph-stitch.get_reader
+      python_name: napari_metamorph_stitch._reader:get_reader
+      title: Open MetaMorph .nd/.scan (stitched)
+  widgets:
+    - command: napari-metamorph-stitch.widget
+      display_name: MetaMorph Stitcher
+  readers:
+    - command: napari-metamorph-stitch.get_reader
+      filename_patterns: ["*.nd", "*.scan", "*.ND", "*.SCAN"]
+      accepts_directories: false

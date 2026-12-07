@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "napari-metamorph-stitch"
+version = "0.1.0"
+description = "Stitch MetaMorph multi-position / Scan Slide acquisitions in napari"
+requires-python = ">=3.10"
+dependencies = ["napari", "magicgui", "numpy", "tifffile", "scikit-image", "dask"]
+license = "BSD-3-Clause"
+classifiers = ["Framework :: napari"]
+
+[project.urls]
+Repository = "https://github.com/Jeremie-BIC/napari-metamorph-stitch"
+
+[project.entry-points."napari.manifest"]
+napari-metamorph-stitch = "napari_metamorph_stitch:napari.yaml"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+napari_metamorph_stitch = ["napari.yaml"]

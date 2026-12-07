@@ -1,0 +1,11 @@
+# Versions testées (Python 3.14, Windows 11, décembre 2026)
+napari==0.9.1
+PySide6==6.11.2
+qtpy==2.4.3
+magicgui==0.10.2
+npe2==0.9.0
+numpy==2.5.3
+scipy==1.18.1
+scikit-image==0.26.0
+tifffile==2026.9.20
+dask==2026.8.0
