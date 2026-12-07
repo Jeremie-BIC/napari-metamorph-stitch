@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import uuid
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -242,11 +243,11 @@ def compute_placement(
     reader = reader or PlaneReader()
     projs = None
     if register or auto_orientation:
-        log("Calcul des projections (MIP) pour le recalage…")
+        log("Computing max projections for registration…")
         projs = tile_projections(acq, reg_channel, reader, z_stride, progress)
     if auto_orientation:
         orientation, scores = detect_orientation(acq, projs, max_shift)
-        log("Orientation détectée (sign_x, sign_y, swap) = %s  [score %.3f]" % (orientation, scores[0][0]))
+        log("Detected orientation (sign_x, sign_y, swap) = %s  [score %.3f]" % (orientation, scores[0][0]))
 
     pos = stage_to_pixels(acq, orientation)
     all_links = []
@@ -275,12 +276,12 @@ def compute_placement(
             M, *_ = np.linalg.lstsq(S, D, rcond=None)
             if np.linalg.matrix_rank(S) == 2 and np.allclose(M, np.eye(2), atol=0.1):
                 prior = pos @ M
-                log(f"Correction platine→caméra : rotation {np.degrees(np.arctan2(M[0,1], M[0,0])):.2f}°, "
-                    f"échelle {np.sqrt(abs(np.linalg.det(M))):.4f}")
+                log(f"Stage→camera correction: rotation {np.degrees(np.arctan2(M[0,1], M[0,0])):.2f}°, "
+                    f"scale {np.sqrt(abs(np.linalg.det(M))):.4f}")
         pos, kept = solve_positions(prior, accepted)
         s = acq.stage_indices
         for L in all_links:
-            tag = "OK" if L in kept else f"rejeté ({L.get('rejected', '?')})"
+            tag = "OK" if L in kept else f"rejected ({L.get('rejected', '?')})"
             if "d" in L:
                 corr = (L["d"] - np.array(L["stage_d"])).astype(int).tolist()
                 log(f"  s{s[L['i']]} ↔ s{s[L['j']]}: ncc={L['ncc']:.2f} correction={corr} {tag}")
@@ -293,6 +294,9 @@ def compute_placement(
 # --------------------------------------------------------------------------- #
 # Fusion
 # --------------------------------------------------------------------------- #
+FUSION_MODES = ("linear", "average", "max", "overwrite")
+
+
 def blend_weights(shape, mode="linear") -> np.ndarray:
     H, W = shape
     if mode != "linear":
@@ -302,57 +306,189 @@ def blend_weights(shape, mode="linear") -> np.ndarray:
     return np.outer(wy, wx)
 
 
+class Fuser:
+    """Fast plane fusion for a fixed placement.
+
+    The mosaic is cut into rectangles along all tile edges. Each rectangle is
+    covered by a fixed set of tiles: rectangles covered by a single tile are
+    plain copies, only the overlap strips are blended (with weights normalised
+    once, here). This is ~10x faster than blending whole tiles.
+    """
+
+    def __init__(self, placement: Placement, mode: str = "linear"):
+        if mode not in FUSION_MODES:
+            raise ValueError(f"mode must be one of {FUSION_MODES}")
+        self.mode = mode
+        self.shape = placement.mosaic_shape
+        H, W = placement.tile_shape
+        offs = [(int(oy), int(ox)) for oy, ox in placement.offsets]
+        ys = sorted({v for oy, _ in offs for v in (oy, oy + H)})
+        xs = sorted({v for _, ox in offs for v in (ox, ox + W)})
+        w = blend_weights((H, W), "linear" if mode == "linear" else "flat")
+        self.copies = []  # (mosaic slice, tile index, tile slice)
+        self.blends = []  # (mosaic slice, [(tile index, tile slice, weight)])
+        for y0, y1 in zip(ys[:-1], ys[1:]):
+            for x0, x1 in zip(xs[:-1], xs[1:]):
+                cover = [
+                    i for i, (oy, ox) in enumerate(offs)
+                    if oy <= y0 and y1 <= oy + H and ox <= x0 and x1 <= ox + W
+                ]
+                if not cover:
+                    continue
+                msl = (slice(y0, y1), slice(x0, x1))
+                tsl = {
+                    i: (slice(y0 - offs[i][0], y1 - offs[i][0]), slice(x0 - offs[i][1], x1 - offs[i][1]))
+                    for i in cover
+                }
+                if len(cover) == 1 or mode == "overwrite":
+                    i = cover[-1]  # overwrite: last tile wins
+                    self.copies.append((msl, i, tsl[i]))
+                elif mode == "max":
+                    self.blends.append((msl, [(i, tsl[i], None) for i in cover]))
+                else:
+                    ws = [w[tsl[i]] for i in cover]
+                    total = np.sum(ws, axis=0)
+                    self.blends.append(
+                        (msl, [(i, tsl[i], (wi / total).astype(np.float32)) for i, wi in zip(cover, ws)])
+                    )
+
+    def __call__(self, planes, out_dtype=None, out=None) -> np.ndarray:
+        out_dtype = np.dtype(out_dtype or planes[0].dtype)
+        if out is None:
+            out = np.zeros(self.shape, out_dtype)
+        for msl, i, tsl in self.copies:
+            out[msl] = planes[i][tsl]
+        integer = np.issubdtype(out_dtype, np.integer)
+        for msl, parts in self.blends:
+            if self.mode == "max":
+                acc = planes[parts[0][0]][parts[0][1]].copy()
+                for i, tsl, _ in parts[1:]:
+                    np.maximum(acc, planes[i][tsl], out=acc)
+                out[msl] = acc
+                continue
+            acc = None
+            for i, tsl, wn in parts:
+                v = planes[i][tsl] * wn
+                acc = v if acc is None else np.add(acc, v, out=acc)
+            if integer:
+                info = np.iinfo(out_dtype)
+                np.rint(acc, out=acc)
+                np.clip(acc, info.min, info.max, out=acc)
+            out[msl] = acc
+        return out
+
+
 def fuse_planes(planes, placement: Placement, mode="linear", out_dtype=np.uint16):
     """Fuse one 2D plane per tile. mode: 'linear' | 'average' | 'max' | 'overwrite'."""
-    Hm, Wm = placement.mosaic_shape
-    H, W = placement.tile_shape
-    if mode == "max":
-        out = np.zeros((Hm, Wm), planes[0].dtype)
-        for p, (oy, ox) in zip(planes, placement.offsets):
-            v = out[oy : oy + H, ox : ox + W]
-            np.maximum(v, p, out=v)
-        return out.astype(out_dtype, copy=False)
-    if mode == "overwrite":
-        out = np.zeros((Hm, Wm), planes[0].dtype)
-        for p, (oy, ox) in zip(planes, placement.offsets):
-            out[oy : oy + H, ox : ox + W] = p
-        return out.astype(out_dtype, copy=False)
-    w = blend_weights((H, W), "linear" if mode == "linear" else "flat")
-    acc = np.zeros((Hm, Wm), np.float32)
-    wsum = np.zeros((Hm, Wm), np.float32)
-    for p, (oy, ox) in zip(planes, placement.offsets):
-        acc[oy : oy + H, ox : ox + W] += p.astype(np.float32) * w
-        wsum[oy : oy + H, ox : ox + W] += w
-    np.divide(acc, wsum, out=acc, where=wsum > 0)
-    if np.issubdtype(np.dtype(out_dtype), np.integer):
-        info = np.iinfo(out_dtype)
-        np.clip(acc, info.min, info.max, out=acc)
-        acc = np.rint(acc)
-    return acc.astype(out_dtype)
+    return Fuser(placement, mode)(planes, out_dtype)
 
 
-def lazy_mosaic(acq: Acquisition, placement: Placement, reader: PlaneReader, mode="linear"):
-    """Dask array (C, Z, Y, X) computed plane by plane on demand."""
+class PlaneCache:
+    """LRU cache of fused planes, with background prefetching of neighbours."""
+
+    def __init__(self, compute, max_items=64, prefetch=4, workers=4):
+        from collections import OrderedDict
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
+        self.compute = compute
+        self.max_items = max_items
+        self.prefetch = prefetch
+        self._data = OrderedDict()
+        self._pending = {}
+        self._lock = threading.Lock()
+        self._pool = ThreadPoolExecutor(max_workers=workers)
+
+    def _get_future(self, key):
+        with self._lock:
+            if key in self._data:
+                self._data.move_to_end(key)
+                return None, self._data[key]
+            fut = self._pending.get(key)
+            if fut is None:
+                fut = self._pool.submit(self._compute_store, key)
+                self._pending[key] = fut
+            return fut, None
+
+    def _compute_store(self, key):
+        arr = self.compute(*key)
+        with self._lock:
+            self._data[key] = arr
+            self._data.move_to_end(key)
+            while len(self._data) > self.max_items:
+                self._data.popitem(last=False)
+            self._pending.pop(key, None)
+        return arr
+
+    def get(self, w, z, nz):
+        fut, arr = self._get_future((w, z))
+        if arr is None:
+            arr = fut.result()
+        for d in range(1, self.prefetch + 1):
+            for zz in (z + d, z - d):
+                if 0 <= zz < nz:
+                    self._get_future((w, zz))
+        return arr
+
+
+def lazy_mosaic(acq: Acquisition, placement: Placement, reader: PlaneReader, mode="linear",
+                cache_planes=None, prefetch=4):
+    """Dask array (C, Z, Y, X) computed plane by plane on demand (cached + prefetched)."""
     import dask
     import dask.array as da
 
     Hm, Wm = placement.mosaic_shape
-    paths = {
-        w: [acq.tiles[w][s].path for s in placement.stage_indices] for w in acq.tiles
-    }
+    fuser = Fuser(placement, mode)
+    paths = {w: [acq.tiles[w][s].path for s in placement.stage_indices] for w in acq.tiles}
+    nz = acq.n_planes
+    if cache_planes is None:
+        cache_planes = 16 * len(acq.tiles) + 2 * prefetch * len(acq.tiles)
+
+    def _compute(w, z):
+        return fuser([reader.read(p, z) for p in paths[w]], np.uint16)
+
+    cache = PlaneCache(_compute, max_items=cache_planes, prefetch=prefetch)
+    token = f"metamorph-mosaic-{uuid.uuid4().hex}"
 
     def _plane(w, z):
-        planes = [reader.read(p, z) for p in paths[w]]
-        return fuse_planes(planes, placement, mode, planes[0].dtype)
+        return cache.get(w, z, nz)
+
+    dplane = dask.delayed(_plane, pure=False)
 
     chans = []
     for w in sorted(acq.tiles):
         zs = [
-            da.from_delayed(dask.delayed(_plane)(w, z), (Hm, Wm), np.uint16)
-            for z in range(acq.n_planes)
+            da.from_delayed(dplane(w, z, dask_key_name=f"{token}-w{w}-z{z}"), (Hm, Wm), np.uint16)
+            for z in range(nz)
         ]
         chans.append(da.stack(zs))
     return da.stack(chans)
+
+
+def load_mosaic(acq: Acquisition, placement: Placement, reader: PlaneReader, mode="linear",
+                channels=None, workers=None, progress=None) -> np.ndarray:
+    """Compute the whole (C, Z, Y, X) mosaic into RAM, in parallel."""
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+
+    channels = channels or sorted(acq.tiles)
+    Hm, Wm = placement.mosaic_shape
+    nz = acq.n_planes
+    fuser = Fuser(placement, mode)
+    paths = {w: [acq.tiles[w][s].path for s in placement.stage_indices] for w in channels}
+    out = np.zeros((len(channels), nz, Hm, Wm), np.uint16)
+    jobs = [(ci, w, z) for ci, w in enumerate(channels) for z in range(nz)]
+
+    def _one(job):
+        ci, w, z = job
+        fuser([reader.read(p, z) for p in paths[w]], np.uint16, out=out[ci, z])
+
+    workers = workers or min(32, (os.cpu_count() or 4))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for k, _ in enumerate(pool.map(_one, jobs), 1):
+            if progress and (k % 8 == 0 or k == len(jobs)):
+                progress(k, len(jobs))
+    return out
 
 
 def fused_mip(acq, placement, reader, channel, mode="linear", progress=None):
@@ -364,7 +500,7 @@ def fused_mip(acq, placement, reader, channel, mode="linear", progress=None):
         mip = None
         for z in range(acq.n_planes):
             p = reader.read(tiles[s].path, z)
-            mip = p if mip is None else np.maximum(mip, p)
+            mip = p.copy() if mip is None else np.maximum(mip, p, out=mip)
         planes.append(mip)
         if progress:
             progress(k + 1, n)
@@ -381,11 +517,13 @@ def export_ome_tiff(path, acq, placement, reader, mode="linear", progress=None, 
     paths = {w: [acq.tiles[w][s].path for s in placement.stage_indices] for w in channels}
     total = len(channels) * nz
 
+    fuser = Fuser(placement, mode)
+
     def planes():
         k = 0
         for w in channels:
             for z in range(nz):
-                yield fuse_planes([reader.read(p, z) for p in paths[w]], placement, mode, np.uint16)
+                yield fuser([reader.read(p, z) for p in paths[w]], np.uint16)
                 k += 1
                 if progress:
                     progress(k, total)

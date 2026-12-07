@@ -1,13 +1,17 @@
-"""Open a MetaMorph .nd/.scan file directly in napari (stage positions + recalage)."""
+"""Drag & drop of a MetaMorph .nd/.scan file onto napari.
+
+The file is handed to the MetaMorph Stitcher panel (opened if needed), so drag
+& drop behaves exactly like choosing the file in the panel and clicking Stitch:
+same settings, progress, log, and layers.
+"""
 
 from pathlib import Path
-
-from .metamorph_io import PlaneReader, load_acquisition, wavelength_colormap
-from .stitching import compute_placement, lazy_mosaic
 
 
 def get_reader(path):
     if isinstance(path, list):
+        if len(path) != 1:
+            return None
         path = path[0]
     if Path(path).suffix.lower() in (".nd", ".scan"):
         return read_nd
@@ -17,18 +21,12 @@ def get_reader(path):
 def read_nd(path):
     if isinstance(path, list):
         path = path[0]
-    acq = load_acquisition(path)
-    reader = PlaneReader()
-    pl = compute_placement(acq, orientation=(-1, 1, False), register=True, reader=reader)
-    data = lazy_mosaic(acq, pl, reader, "linear")
-    px, dz = acq.pixel_size, acq.z_step
-    layers = []
-    for ci, w in enumerate(sorted(acq.tiles)):
-        name = acq.wavelengths[w - 1]
-        layers.append((data[ci], {
-            "name": f"{Path(path).stem} {name}",
-            "scale": (dz, px, px),
-            "colormap": wavelength_colormap(name),
-            "blending": "additive",
-        }, "image"))
-    return layers
+    import napari
+
+    viewer = napari.current_viewer()
+    if viewer is None:
+        raise RuntimeError("MetaMorph Stitcher: no napari viewer to open the file in")
+    _, widget = viewer.window.add_plugin_dock_widget("napari-metamorph-stitch", "MetaMorph Stitcher")
+    widget.open_file(path, run=True)
+    # layers are added by the panel when stitching is finished
+    return [(None,)]

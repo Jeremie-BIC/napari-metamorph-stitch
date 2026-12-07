@@ -40,19 +40,39 @@ pip install git+https://github.com/Jeremie-BIC/napari-metamorph-stitch.git
 ## Usage
 
 - In napari: **Plugins → MetaMorph Stitcher**, select the `.scan`/`.nd` file, click
-  **Assembler** (stitch), then optionally **Exporter en OME-TIFF…** (export).
-- Or drag and drop the `.scan`/`.nd` file onto napari (default settings).
+  **Stitch**, then optionally **Export OME-TIFF...**
+- Or drag and drop the `.scan`/`.nd` file onto napari: it opens the same panel with
+  the file selected and stitches it with the panel's current settings.
 
-Panel options (the interface is in French):
+The panel shows the current step, a progress bar and a log; errors are reported
+there and in a napari notification.
 
 | Option | Purpose |
 |---|---|
-| Orientation platine | stage → image axis mapping (Auto = detected from the overlaps) |
-| Recaler sur les recouvrements | refine stage positions by image registration of the overlaps |
-| Canal de recalage | channel used for registration (the most structured one works best) |
-| Pas en Z pour la MIP | use only one plane out of N for the registration projection (faster) |
-| Fusion | blending: `linear` (feathering), `average`, `max`, `overwrite` |
-| Résultat | output: lazy 3D stack (computed plane by plane) or 2D MIP |
+| Stage orientation | stage → image axis mapping (Auto = detected from the overlaps) |
+| Refine with overlap registration | correct stage positions by registering the overlaps |
+| Registration channel | channel used for registration (the most structured one works best) |
+| Z step for registration MIP | use one plane out of N for the registration projection (faster) |
+| Max correction (px) | largest correction allowed relative to the stage positions |
+| Blending | how overlaps are fused (see below) |
+| Output | see below |
+
+**Output**
+
+| Output | When to use it |
+|---|---|
+| 3D stack in RAM (fast scrolling) | default; the whole stack is fused in parallel (a few seconds), Z scrolling is instant. Needs RAM ≈ size of the stitched stack (the panel switches to lazy if it does not fit). |
+| 3D stack, lazy (low memory) | planes are fused on demand while scrolling, with a cache and prefetching of neighbouring planes. |
+| 2D max projection | quick overview. |
+
+**Blending**
+
+| Mode | What it does |
+|---|---|
+| `linear` (recommended) | in overlaps, each tile's weight decreases linearly towards its edge: smooth, seamless transitions. |
+| `average` | plain mean of the overlapping tiles: seams may show if illumination differs. |
+| `max` | brightest value wins: can help with sparse bright structures, but raises the background in overlaps. |
+| `overwrite` | no blending, the last tile covers the previous ones: raw pixels, useful to check the alignment. |
 
 ## How it works
 
@@ -65,7 +85,10 @@ Panel options (the interface is in French):
 3. The stage → camera correction (small rotation / scale) is learned from the good
    links, followed by a global least-squares optimisation. Empty tiles are still
    placed correctly.
-4. Tiles are fused with linear blending, plane by plane, on demand (dask).
+4. Fusion: the mosaic is cut along tile edges; areas covered by one tile are plain
+   copies and only the overlap strips are blended, with precomputed weights. Tiles
+   are read through memory mapping (uncompressed MetaMorph TIFFs), so planes are
+   fused in parallel.
 5. Export to OME-TIFF (BigTIFF, CZYX) with the calibration in µm.
 
 The "Overview" position (different calibration) is ignored automatically.

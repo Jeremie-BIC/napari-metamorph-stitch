@@ -175,20 +175,53 @@ def load_acquisition(nd_path: str | Path, timepoint: int = 1) -> Acquisition:
     return Acquisition(nd_path, info, waves, tiles, excluded, z_step, timepoint)
 
 
+class _MappedFile:
+    """Uncompressed, contiguous TIFF pages exposed as zero-copy numpy views."""
+
+    def __init__(self, path: Path):
+        with tifffile.TiffFile(path) as tf:
+            pages = list(tf.pages)
+            if not all(p.is_contiguous for p in pages):
+                raise ValueError("not contiguous")
+            self.offsets = [p.dataoffsets[0] for p in pages]
+            self.shape = pages[0].shape
+            self.dtype = pages[0].dtype.newbyteorder(tf.byteorder)
+        self.mm = np.memmap(path, dtype=np.uint8, mode="r")
+
+    def plane(self, z: int) -> np.ndarray:
+        n = int(np.prod(self.shape))
+        return np.frombuffer(self.mm, self.dtype, n, self.offsets[z]).reshape(self.shape)
+
+
 class PlaneReader:
-    """Thread-safe cached access to single planes of many TIFF files."""
+    """Thread-safe access to single planes of many TIFF files.
+
+    Uncompressed MetaMorph TIFFs are memory-mapped (zero copy, no lock, fully
+    parallel). Other files fall back to tifffile with a per-file lock.
+    """
 
     def __init__(self):
+        self._mapped: dict[Path, _MappedFile] = {}
         self._files: dict[Path, tifffile.TiffFile] = {}
         self._locks: dict[Path, threading.Lock] = {}
         self._glock = threading.Lock()
 
     def read(self, path: Path, z: int) -> np.ndarray:
+        m = self._mapped.get(path)
+        if m is not None:
+            return m.plane(z)
         with self._glock:
-            if path not in self._files:
-                self._files[path] = tifffile.TiffFile(path)
-                self._locks[path] = threading.Lock()
-            tf, lock = self._files[path], self._locks[path]
+            if path not in self._mapped and path not in self._files:
+                try:
+                    self._mapped[path] = _MappedFile(path)
+                except Exception:  # noqa: BLE001 - compressed / odd layout
+                    self._files[path] = tifffile.TiffFile(path)
+                    self._locks[path] = threading.Lock()
+            m = self._mapped.get(path)
+            if m is None:
+                tf, lock = self._files[path], self._locks[path]
+        if m is not None:
+            return m.plane(z)
         with lock:
             return tf.pages[z].asarray()
 
@@ -198,6 +231,7 @@ class PlaneReader:
                 tf.close()
             self._files.clear()
             self._locks.clear()
+            self._mapped.clear()
 
 
 def wavelength_colormap(name: str) -> str:
