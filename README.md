@@ -57,6 +57,7 @@ collapsed **Advanced settings** section:
 | Registration channel | channel used for registration (488 nm by default when present) |
 | Z step for registration MIP | use one plane out of N for the registration projection (faster) |
 | Max correction (px) | largest correction allowed relative to the stage positions |
+| Correct uneven illumination (flat-field) | on by default, see below |
 | Blending | how overlaps are fused (see below) |
 | Output | see below |
 
@@ -77,6 +78,20 @@ collapsed **Advanced settings** section:
 | `max` | brightest value wins: can help with sparse bright structures, but raises the background in overlaps. |
 | `overwrite` | no blending, the last tile covers the previous ones: raw pixels, useful to check the alignment. |
 
+**Flat-field correction**
+
+Spinning-disk illumination is usually brighter in the centre (or on one side) of the
+field, which shows as dark bands along tile edges in the mosaic. The illumination
+profile of each channel is estimated from the tiles themselves (no reference image
+needed): per-pixel median over all tiles and a subset of planes, using only pixels
+that contain sample, then fitted by a smooth 2D polynomial. Each tile is corrected as
+`(raw - dark) / flat + dark`, so intensities stay on the same scale as the raw data.
+The log reports the estimated profile (corner / centre ratio) for each channel.
+
+Notes: dim corners are amplified, and their noise with them; with very sparse
+samples (little tissue in the overlaps) the estimate is less reliable, in that case
+compare with the correction switched off.
+
 ## How it works
 
 1. Stage positions are read from each TIFF (`stage-position-x/y`, µm) and converted
@@ -92,7 +107,8 @@ collapsed **Advanced settings** section:
    copies and only the overlap strips are blended, with precomputed weights. Tiles
    are read through memory mapping (uncompressed MetaMorph TIFFs), so planes are
    fused in parallel.
-5. Export to OME-TIFF (BigTIFF, CZYX) with the calibration in µm.
+5. Optional flat-field correction of each tile before fusion (see above).
+6. Export to OME-TIFF (BigTIFF, CZYX) with the calibration in µm.
 
 The "Overview" position (different calibration) is ignored automatically.
 

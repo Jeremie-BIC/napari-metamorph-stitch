@@ -431,8 +431,15 @@ class PlaneCache:
         return arr
 
 
+def _read_tiles(reader, paths, z, ff=None):
+    """Read one plane of each tile, flat-field corrected if ``ff`` is given."""
+    if ff is None:
+        return [reader.read(p, z) for p in paths]
+    return [ff.apply(reader.read(p, z)) for p in paths]
+
+
 def lazy_mosaic(acq: Acquisition, placement: Placement, reader: PlaneReader, mode="linear",
-                cache_planes=None, prefetch=4):
+                cache_planes=None, prefetch=4, flat=None):
     """Dask array (C, Z, Y, X) computed plane by plane on demand (cached + prefetched)."""
     import dask
     import dask.array as da
@@ -445,7 +452,7 @@ def lazy_mosaic(acq: Acquisition, placement: Placement, reader: PlaneReader, mod
         cache_planes = 16 * len(acq.tiles) + 2 * prefetch * len(acq.tiles)
 
     def _compute(w, z):
-        return fuser([reader.read(p, z) for p in paths[w]], np.uint16)
+        return fuser(_read_tiles(reader, paths[w], z, (flat or {}).get(w)), np.uint16)
 
     cache = PlaneCache(_compute, max_items=cache_planes, prefetch=prefetch)
     token = f"metamorph-mosaic-{uuid.uuid4().hex}"
@@ -466,7 +473,7 @@ def lazy_mosaic(acq: Acquisition, placement: Placement, reader: PlaneReader, mod
 
 
 def load_mosaic(acq: Acquisition, placement: Placement, reader: PlaneReader, mode="linear",
-                channels=None, workers=None, progress=None) -> np.ndarray:
+                channels=None, workers=None, progress=None, flat=None) -> np.ndarray:
     """Compute the whole (C, Z, Y, X) mosaic into RAM, in parallel."""
     import os
     from concurrent.futures import ThreadPoolExecutor
@@ -481,7 +488,7 @@ def load_mosaic(acq: Acquisition, placement: Placement, reader: PlaneReader, mod
 
     def _one(job):
         ci, w, z = job
-        fuser([reader.read(p, z) for p in paths[w]], np.uint16, out=out[ci, z])
+        fuser(_read_tiles(reader, paths[w], z, (flat or {}).get(w)), np.uint16, out=out[ci, z])
 
     workers = workers or min(32, (os.cpu_count() or 4))
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -491,7 +498,7 @@ def load_mosaic(acq: Acquisition, placement: Placement, reader: PlaneReader, mod
     return out
 
 
-def fused_mip(acq, placement, reader, channel, mode="linear", progress=None):
+def fused_mip(acq, placement, reader, channel, mode="linear", progress=None, flat=None):
     """2D stitched maximum projection of one channel (projection then fusion)."""
     tiles = acq.tiles[channel]
     planes = []
@@ -501,13 +508,16 @@ def fused_mip(acq, placement, reader, channel, mode="linear", progress=None):
         for z in range(acq.n_planes):
             p = reader.read(tiles[s].path, z)
             mip = p.copy() if mip is None else np.maximum(mip, p, out=mip)
-        planes.append(mip)
+        ff = (flat or {}).get(channel)
+        # the max commutes with the (positive, per-pixel) flat-field correction
+        planes.append(ff.apply(mip) if ff is not None else mip)
         if progress:
             progress(k + 1, n)
     return fuse_planes(planes, placement, mode, planes[0].dtype)
 
 
-def export_ome_tiff(path, acq, placement, reader, mode="linear", progress=None, channels=None):
+def export_ome_tiff(path, acq, placement, reader, mode="linear", progress=None, channels=None,
+                    flat=None):
     """Write the full (C, Z, Y, X) mosaic to a BigTIFF OME-TIFF, plane by plane."""
     import tifffile
 
@@ -523,7 +533,7 @@ def export_ome_tiff(path, acq, placement, reader, mode="linear", progress=None, 
         k = 0
         for w in channels:
             for z in range(nz):
-                yield fuser([reader.read(p, z) for p in paths[w]], np.uint16)
+                yield fuser(_read_tiles(reader, paths[w], z, (flat or {}).get(w)), np.uint16)
                 k += 1
                 if progress:
                     progress(k, total)

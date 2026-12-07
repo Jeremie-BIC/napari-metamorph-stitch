@@ -22,6 +22,7 @@ from magicgui.widgets import (
 from napari.qt.threading import thread_worker
 from napari.utils.notifications import show_error, show_info
 
+from .flatfield import estimate_all
 from .metamorph_io import PlaneReader, load_acquisition, wavelength_colormap
 from .stitching import (
     FUSION_MODES,
@@ -104,6 +105,7 @@ class StitchWidget(Container):
         self.reader = PlaneReader()
         self.acq = None
         self.placement = None
+        self.flat = None  # {channel: FlatField} used for the current mosaic
         self._busy = False
 
         self.file = FileEdit(label="MetaMorph file", filter="*.nd *.scan *.ND *.SCAN", mode="r")
@@ -117,6 +119,7 @@ class StitchWidget(Container):
         self.z_stride = SpinBox(label="Z step for registration MIP", value=2, min=1, max=50)
         self.max_shift = SpinBox(label="Max correction (px)", value=60, min=0, max=500)
         self.blend = ComboBox(label="Blending", choices=list(FUSION_MODES), value="linear")
+        self.flatfield = CheckBox(label="Correct uneven illumination (flat-field)", value=True)
         self.output = ComboBox(label="Output", choices=[OUT_RAM, OUT_LAZY, OUT_MIP], value=OUT_RAM)
         self.run_btn = PushButton(text="Stitch")
         self.export_btn = PushButton(text="Export OME-TIFF...", enabled=False)
@@ -136,7 +139,7 @@ class StitchWidget(Container):
 
         self.advanced = Container(
             widgets=[self.stage_orient, self.register, self.reg_channel,
-                     self.z_stride, self.max_shift, self.blend, self.output],
+                     self.z_stride, self.max_shift, self.flatfield, self.blend, self.output],
             labels=True,
         )
         self.advanced.margins = (0, 0, 0, 0)
@@ -248,6 +251,7 @@ class StitchWidget(Container):
             max_shift=self.max_shift.value,
         )
         mode, output = self.blend.value, self.output.value
+        do_flat = self.flatfield.value
         n_tiles = len(acq.stage_indices)
 
         def job(report):
@@ -263,21 +267,28 @@ class StitchWidget(Container):
                 progress=lambda k, n: report("Max projections for registration...", k, n),
                 **opts,
             )
+            flat = None
+            if do_flat:
+                report("Estimating illumination (flat-field)...")
+                flat = estimate_all(acq, reader)
+                for w, f in flat.items():
+                    log(f"Flat-field {acq.wavelengths[w - 1]}: corners at {100 * f.corner_to_center:.0f}% "
+                        f"of centre, correction x{1 / f.range[1]:.2f} to x{1 / f.range[0]:.2f}")
             data = None
             if output == OUT_RAM:
                 data = load_mosaic(
-                    acq, pl, reader, mode,
+                    acq, pl, reader, mode, flat=flat,
                     progress=lambda k, n: report(f"Fusing planes into RAM ({k}/{n})...", k, n),
                 )
             elif output == OUT_MIP:
                 data = []
                 for i, w in enumerate(sorted(acq.tiles)):
                     data.append(fused_mip(
-                        acq, pl, reader, w, mode,
+                        acq, pl, reader, w, mode, flat=flat,
                         progress=lambda k, n, i=i: report(
                             f"Max projection, channel {i + 1}/{len(acq.tiles)}...", k, n_tiles),
                     ))
-            return pl, msgs, data, output
+            return pl, flat, msgs, data, output
 
         self._set_busy(True)
         self.log.value = self.log.value + "\n---"
@@ -285,10 +296,11 @@ class StitchWidget(Container):
 
     def _done(self, ret):
         try:
-            pl, msgs, data, output = ret
+            pl, flat, msgs, data, output = ret
             for m in msgs:
                 self._print(m)
             self.placement = pl
+            self.flat = flat
             Hm, Wm = pl.mosaic_shape
             self._print(f"Mosaic: {Wm}x{Hm} px, orientation {pl.orientation}")
             self._add_layers(pl, data, output)
@@ -304,7 +316,7 @@ class StitchWidget(Container):
         px, dz = acq.pixel_size, acq.z_step
         name0 = acq.nd_path.stem
         if output == OUT_LAZY:
-            data = lazy_mosaic(acq, pl, self.reader, self.blend.value)
+            data = lazy_mosaic(acq, pl, self.reader, self.blend.value, flat=self.flat)
         for ci, w in enumerate(sorted(acq.tiles)):
             wname = acq.wavelengths[w - 1]
             common = dict(colormap=wavelength_colormap(wname), blending="additive")
@@ -337,10 +349,10 @@ class StitchWidget(Container):
         path, _ = QFileDialog.getSaveFileName(None, "Export mosaic", default, "OME-TIFF (*.ome.tif)")
         if not path:
             return
-        acq, pl, mode, reader = self.acq, self.placement, self.blend.value, self.reader
+        acq, pl, mode, reader, flat = self.acq, self.placement, self.blend.value, self.reader, self.flat
 
         def job(report):
-            export_ome_tiff(path, acq, pl, reader, mode,
+            export_ome_tiff(path, acq, pl, reader, mode, flat=flat,
                             progress=lambda k, n: report(f"Exporting plane {k}/{n}...", k, n))
             return path
 
