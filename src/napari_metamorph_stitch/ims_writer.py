@@ -39,33 +39,41 @@ def _set(obj, **attrs):
         obj.attrs[k] = _s(v)
 
 
-def pyramid_levels(shape_zyx, voxel_zyx, min_xy=256):
-    """[(shape, voxel, z_downsampled_from_previous)] for each resolution level."""
+def pyramid_levels(shape_zyx, voxel_zyx, max_bytes=1 << 20):
+    """[(shape, voxel, z_downsampled_from_previous)] for each resolution level.
+
+    Same rules as Imaris' own converter (checked against ImarisConvert 11):
+    X/Y are halved (rounded down) at each level, Z only once doubling the Z
+    voxel keeps it no larger than the current X/Y voxel; levels are added
+    until one fits in 1 MiB.
+    """
     levels = [(tuple(shape_zyx), tuple(voxel_zyx), False)]
     while True:
         (z, y, x), (dz, dy, dx), _ = levels[-1]
-        if max(y, x) <= min_xy:
+        if z * y * x * 2 <= max_bytes or min(y, x) < 2:
             break
-        ny, nx = math.ceil(y / 2), math.ceil(x / 2)
-        ndy, ndx = dy * 2, dx * 2
-        zdown = z > 1 and dz < ndx
-        nz, ndz = (math.ceil(z / 2), dz * 2) if zdown else (z, dz)
-        levels.append(((nz, ny, nx), (ndz, ndy, ndx), zdown))
+        zdown = z > 1 and 2 * dz <= dx
+        nz, ndz = (z // 2, dz * 2) if zdown else (z, dz)
+        levels.append(((nz, y // 2, x // 2), (ndz, dy * 2, dx * 2), zdown))
     return levels
 
 
+def chunk_shape(level_shape_zyx):
+    """~1 MiB chunks like Imaris: thin and wide for big planes, cubic otherwise."""
+    _, y, x = level_shape_zyx
+    return (8, 256, 256) if min(y, x) >= 1024 else (32, 128, 128)
+
+
 def _bin2(plane: np.ndarray) -> np.ndarray:
-    """2x2 mean in X/Y (edge-replicated when odd), float32."""
-    p = plane.astype(np.float32, copy=False)
-    if p.shape[0] % 2:
-        p = np.concatenate([p, p[-1:]], 0)
-    if p.shape[1] % 2:
-        p = np.concatenate([p, p[:, -1:]], 1)
+    """2x2 mean in X/Y (an odd last row/column is dropped, as sizes round down), float32."""
+    h, w = plane.shape[0] // 2 * 2, plane.shape[1] // 2 * 2
+    p = plane[:h, :w].astype(np.float32)
     return 0.25 * (p[0::2, 0::2] + p[1::2, 0::2] + p[0::2, 1::2] + p[1::2, 1::2])
 
 
 def _to_u16(p: np.ndarray) -> np.ndarray:
-    return np.clip(np.rint(p), 0, 65535).astype(np.uint16)
+    # truncation, like Imaris' own downsampling
+    return np.clip(np.floor(p), 0, 65535).astype(np.uint16)
 
 
 class _ChannelPyramid:
@@ -127,10 +135,7 @@ class _ChannelPyramid:
         self.slab[level] = []
 
     def finish(self):
-        for level in range(1, len(self.levels)):  # odd number of planes left
-            if self.pending[level] is not None:
-                p, self.pending[level] = self.pending[level], None
-                self.push(level, p)
+        # an odd last plane waiting for Z pairing is dropped (Z sizes round down)
         for level in range(len(self.levels)):
             self._flush_slab(level)
 
@@ -150,14 +155,20 @@ def _acquisition_time(acq) -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S.000")
 
 
-def _hist256(h65536: np.ndarray):
+def _hist(h65536: np.ndarray, nbins: int, cap: bool = False):
+    """Rebin a full 16-bit histogram on [min, max].
+
+    ``cap``: at most ``nbins`` bins but no more than one per grey value
+    (Imaris' Histogram1024); otherwise exactly ``nbins`` (Histogram).
+    """
     nz = np.flatnonzero(h65536)
     if len(nz) == 0:
-        return np.zeros(256, np.uint64), 0.0, 0.0
+        return np.zeros(nbins, np.uint64), 0.0, 0.0
     lo, hi = int(nz[0]), int(nz[-1])
-    edges = np.linspace(lo, hi + 1, 257)
-    idx = np.clip(np.searchsorted(edges, np.arange(lo, hi + 1), side="right") - 1, 0, 255)
-    h = np.zeros(256, np.uint64)
+    n = min(nbins, hi - lo + 1) if cap else nbins
+    edges = np.linspace(lo, hi + 1, n + 1)
+    idx = np.clip(np.searchsorted(edges, np.arange(lo, hi + 1), side="right") - 1, 0, n - 1)
+    h = np.zeros(n, np.uint64)
     np.add.at(h, idx, h65536[lo : hi + 1].astype(np.uint64))
     return h, float(lo), float(hi)
 
@@ -194,15 +205,16 @@ def export_ims(path, acq, placement, reader, mode="linear", flat=None, channels=
 
         info = f.create_group("DataSetInfo")
         _set(info.create_group("ImarisDataSet"), Creator="napari-metamorph-stitch",
-             NumberOfImages="1", Version="5.5")
-        _set(info.create_group("Imaris"), ThumbnailMode="thumbnailMIP", Version="7.0")
+             NumberOfImages="1", Version="11.0.0")
+        _set(info.create_group("Imaris"), Version="11.0.0")
         rec = _acquisition_time(acq)
         _set(info.create_group("Image"),
              X=Wm, Y=Hm, Z=nz, Unit="um", Noc=len(channels),
              ExtMin0=0, ExtMin1=0, ExtMin2=0,
              ExtMax0=f"{Wm * px:.4f}", ExtMax1=f"{Hm * px:.4f}", ExtMax2=f"{nz * dz:.4f}",
              Name=acq.nd_path.stem, Description="Stitched with napari-metamorph-stitch",
-             RecordingDate=rec)
+             RecordingDate=rec, ID="Image:0",
+             ResampleDimensionX="true", ResampleDimensionY="true", ResampleDimensionZ="true")
         _set(info.create_group("TimeInfo"), DatasetTimePoints="1", FileTimePoints="1", TimePoint1=rec)
         _set(info.create_group("Log"), Entries="0")
 
@@ -211,7 +223,7 @@ def export_ims(path, acq, placement, reader, mode="linear", flat=None, channels=
             # datasets of every level for this channel
             dsets, chunk_z = [], []
             for li, ((z, y, x), _, _) in enumerate(levels):
-                cz, cy, cx = min(z, 16 if li == 0 else 32), min(y, 256), min(x, 256)
+                cz, cy, cx = chunk_shape((z, y, x))
                 shape = (math.ceil(z / cz) * cz, math.ceil(y / cy) * cy, math.ceil(x / cx) * cx)
                 g = f.require_group(f"DataSet/ResolutionLevel {li}/TimePoint 0/Channel {ci}")
                 ds = g.create_dataset(
@@ -219,8 +231,7 @@ def export_ims(path, acq, placement, reader, mode="linear", flat=None, channels=
                     compression="gzip" if compression else None,
                     compression_opts=compression if compression else None,
                 )
-                _set(g, ImageSizeX=x, ImageSizeY=y, ImageSizeZ=z,
-                     ImageBlockSizeX=cx, ImageBlockSizeY=cy, ImageBlockSizeZ=cz)
+                _set(g, ImageSizeX=x, ImageSizeY=y, ImageSizeZ=z)
                 dsets.append(ds)
                 chunk_z.append(cz)
 
@@ -252,17 +263,22 @@ def export_ims(path, acq, placement, reader, mode="linear", flat=None, channels=
             pyr.finish()
 
             for li in range(len(levels)):
-                h, lo, hi = _hist256(pyr.hist[li])
+                # Both histograms are needed: without Histogram1024 Imaris
+                # recomputes it on opening by reading the whole file (slow).
                 g = f[f"DataSet/ResolutionLevel {li}/TimePoint 0/Channel {ci}"]
+                h, lo, hi = _hist(pyr.hist[li], 256)
                 g.create_dataset("Histogram", data=h)
-                _set(g, HistogramMin=f"{lo:.3f}", HistogramMax=f"{hi:.3f}")
+                h1k, lo1k, hi1k = _hist(pyr.hist[li], 1024, cap=True)
+                g.create_dataset("Histogram1024", data=h1k)
+                _set(g, HistogramMin=f"{lo:.3f}", HistogramMax=f"{hi:.3f}",
+                     HistogramMin1024=f"{lo1k:.3f}", HistogramMax1024=f"{hi1k:.3f}")
 
             name = acq.wavelengths[w - 1]
             r, gg, b = _COLORS.get(wavelength_colormap(name), (1, 1, 1))
             cmin = _percentile_from_hist(pyr.hist[0], 0.5)
             cmax = max(_percentile_from_hist(pyr.hist[0], 99.9), cmin + 1)
             _set(info.create_group(f"Channel {ci}"),
-                 Name=name, Description=f"MetaMorph {name}",
+                 Name=name, Description=f"MetaMorph {name}", ID=f"Channel:0:{ci}", SamplesPerPixel="1",
                  Color=f"{r:.3f} {gg:.3f} {b:.3f}", ColorMode="BaseColor",
                  ColorOpacity="1.000", ColorRange=f"{cmin:.3f} {cmax:.3f}", GammaCorrection="1.000")
 
