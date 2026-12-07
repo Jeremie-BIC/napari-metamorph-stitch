@@ -107,6 +107,7 @@ class StitchWidget(Container):
         self.placement = None
         self.flat = None  # {channel: FlatField} used for the current mosaic
         self._busy = False
+        self._queued = None  # file selected while a job was running
 
         self.file = FileEdit(label="MetaMorph file", filter="*.nd *.scan *.ND *.SCAN", mode="r")
         self.info = Label(label="Acquisition", value="-")
@@ -174,6 +175,11 @@ class StitchWidget(Container):
         if not busy:
             self.progress.max = 100
             self.progress.value = 0
+            if self._queued is not None:  # a file chosen while busy: open it now
+                from qtpy.QtCore import QTimer
+
+                queued, self._queued = self._queued, None
+                QTimer.singleShot(0, lambda: self._on_file(queued))
 
     def _fail(self, err):
         # always unlock the panel first, whatever happens next
@@ -188,15 +194,22 @@ class StitchWidget(Container):
             pass
 
     # ------------------------------------------------------------------ file
-    def open_file(self, path, run: bool = False):
-        """Load a file (used by drag & drop) and optionally stitch it at once."""
-        self.file.value = Path(path)  # triggers _on_file
-        if run and self.acq is not None:
-            self.run()
+    def open_file(self, path):
+        """Load a file and stitch it (used by drag & drop)."""
+        path = Path(path)
+        if Path(self.file.value) == path:  # same file again: no "changed" event
+            self._on_file(path)
+        else:
+            self.file.value = path  # triggers _on_file
 
     def _on_file(self, path):
+        """A file was selected: load it, then stitch it right away."""
         path = Path(path)
         if not path.is_file():
+            return
+        if self._busy:  # never swap the acquisition under a running job
+            self._queued = path
+            self.status.value = f"Will open {path.name} when the current job is done"
             return
         try:
             self.reader.close()
@@ -231,6 +244,7 @@ class StitchWidget(Container):
             self.output.value = OUT_LAZY
             self._print(f"Stack ~{est / 1e9:.1f} GB > half of free RAM: switching to lazy mode.")
         self.status.value = f"Ready ({est / 1e9:.1f} GB once stitched)"
+        self.run()  # stitch automatically; change settings and click Stitch to redo
 
     # ------------------------------------------------------------------ run
     def run(self):

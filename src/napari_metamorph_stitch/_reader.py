@@ -27,6 +27,6 @@ def read_nd(path):
     if viewer is None:
         raise RuntimeError("MetaMorph Stitcher: no napari viewer to open the file in")
     _, widget = viewer.window.add_plugin_dock_widget("napari-metamorph-stitch", "MetaMorph Stitcher")
-    widget.open_file(path, run=True)
+    widget.open_file(path)  # loads and stitches
     # layers are added by the panel when stitching is finished
     return [(None,)]

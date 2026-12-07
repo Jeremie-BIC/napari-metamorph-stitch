@@ -39,11 +39,13 @@ pip install git+https://github.com/Jeremie-BIC/napari-metamorph-stitch.git
 
 ## Usage
 
-- In napari: **Plugins → MetaMorph Stitcher**, select the `.scan`/`.nd` file, click
-  **Stitch**, then optionally **Export (Imaris .ims / OME-TIFF)...**
-- Or drag and drop the `.scan`/`.nd` file onto napari: it opens the same panel with
-  the file selected and stitches it with the panel's current settings.
+- In napari: **Plugins → MetaMorph Stitcher**, select the `.scan`/`.nd` file: it is
+  stitched automatically. Change settings in **Advanced settings** and click
+  **Stitch** to redo it, then optionally **Export (Imaris .ims / OME-TIFF)...**
+- Or drag and drop the `.scan`/`.nd` file onto napari: it opens the same panel and
+  stitches the file with the panel's current settings.
 
+A file chosen while a stitch or an export is running is opened when it finishes.
 The panel shows the current step, a progress bar and a log; errors are reported
 there and in a napari notification.
 
