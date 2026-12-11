@@ -108,6 +108,7 @@ class StitchWidget(Container):
         self.flat = None  # {channel: FlatField} used for the current mosaic
         self._busy = False
         self._queued = None  # file selected while a job was running
+        self._layers = []  # mosaic layers added by this panel (replaced on the next file)
 
         self.file = FileEdit(label="MetaMorph file", filter="*.nd *.scan *.ND *.SCAN", mode="r")
         self.info = Label(label="Acquisition", value="-")
@@ -211,6 +212,7 @@ class StitchWidget(Container):
             self._queued = path
             self.status.value = f"Will open {path.name} when the current job is done"
             return
+        self._clear_layers()  # lazy layers read through self.reader, which is closed below
         try:
             self.reader.close()
             self.acq = load_acquisition(path)
@@ -329,6 +331,7 @@ class StitchWidget(Container):
         acq = self.acq
         px, dz = acq.pixel_size, acq.z_step
         name0 = acq.nd_path.stem
+        self._clear_layers()  # re-stitching replaces the previous mosaic
         if output == OUT_LAZY:
             data = lazy_mosaic(acq, pl, self.reader, self.blend.value, flat=self.flat)
         for ci, w in enumerate(sorted(acq.tiles)):
@@ -336,16 +339,26 @@ class StitchWidget(Container):
             common = dict(colormap=wavelength_colormap(wname), blending="additive")
             if output == OUT_MIP:
                 img = data[ci]
-                self.viewer.add_image(img, name=f"{name0} MIP {wname}", scale=(px, px),
-                                      contrast_limits=self._limits(img), **common)
+                self._layers.append(self.viewer.add_image(
+                    img, name=f"{name0} MIP {wname}", scale=(px, px),
+                    contrast_limits=self._limits(img), **common))
             else:
                 stack = data[ci]
                 mid = np.asarray(stack[acq.n_planes // 2])
-                self.viewer.add_image(stack, name=f"{name0} {wname}", scale=(dz, px, px),
-                                      contrast_limits=self._limits(mid), **common)
+                self._layers.append(self.viewer.add_image(
+                    stack, name=f"{name0} {wname}", scale=(dz, px, px),
+                    contrast_limits=self._limits(mid), **common))
         if output != OUT_MIP:
             self.viewer.dims.set_current_step(0, acq.n_planes // 2)
         self.viewer.scale_bar.visible = True
+        self.viewer.reset_view()
+
+    def _clear_layers(self):
+        """Remove the mosaic layers this panel added (the user's other layers are kept)."""
+        for layer in self._layers:
+            if layer in self.viewer.layers:
+                self.viewer.layers.remove(layer)
+        self._layers = []
 
     @staticmethod
     def _limits(arr):
