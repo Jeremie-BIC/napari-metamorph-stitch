@@ -144,14 +144,21 @@ def load_acquisition(nd_path: str | Path, timepoint: int = 1) -> Acquisition:
     n_t = int(info.get("NTimePoints", 1)) if info.get("DoTimelapse", False) else 1
     waves = [str(info.get(f"WaveName{i}", f"w{i}")) for i in range(1, n_w + 1)]
 
-    tiles: dict[int, dict[int, Tile]] = {}
+    files = {}
     for w in range(1, n_w + 1):
-        tiles[w] = {}
         for s in range(1, n_s + 1):
             f = _find_file(folder, stem, w if info.get("DoWave", False) else None, s, timepoint, n_t)
-            if f is None:
-                continue
-            tiles[w][s] = read_tile_header(f, s)
+            if f is not None:
+                files[w, s] = f
+    empty = sorted(f.name for f in files.values() if f.stat().st_size == 0)
+    if empty:
+        raise ValueError(
+            f"{len(empty)} image file(s) are empty (0 bytes), probably an incomplete copy "
+            "- copy them again from the original data:\n  " + "\n  ".join(empty))
+
+    tiles: dict[int, dict[int, Tile]] = {w: {} for w in range(1, n_w + 1)}
+    for (w, s), f in files.items():
+        tiles[w][s] = read_tile_header(f, s)
 
     # Keep only the positions that share the dominant pixel size / tile shape
     # (drops e.g. the "Overview" image of a Scan Slide acquisition).
